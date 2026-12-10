@@ -38,6 +38,7 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BroadcastControlScreen } from './src/screens/BroadcastControlScreen';
+import { AppLogo } from './src/components/AppLogo';
 import {
   Delivery,
   deriveInnings,
@@ -655,7 +656,11 @@ function ScorerApp() {
     <View style={styles.root}>
       <StatusBar style={screen === 'scoring' && match?.status === 'active' ? 'light' : 'dark'} />
       {screen === 'broadcast' ? (
-        <BroadcastControlScreen onClose={() => setScreen(match ? 'scoring' : 'home')} />
+        <BroadcastControlScreen
+          match={match}
+          score={score}
+          onClose={() => setScreen(match ? 'scoring' : 'home')}
+        />
       ) : null}
       {screen === 'home' && selectedTab === 'settings' ? (
         <ScrollView
@@ -667,7 +672,7 @@ function ScorerApp() {
               <Text style={styles.eyebrow}>APP & ACCOUNT</Text>
               <Text style={styles.settingsTitle}>Settings</Text>
             </View>
-            <View style={styles.settingsAvatar}><Text style={styles.settingsAvatarText}>SS</Text></View>
+            <View style={styles.settingsAvatar}><AppLogo size={42} /></View>
           </View>
 
           <View style={styles.settingsProfileCard}>
@@ -792,7 +797,7 @@ function ScorerApp() {
         <ScrollView contentContainerStyle={[styles.homeScroll, { paddingTop: insets.top + 10, paddingBottom: 34 + insets.bottom }]} showsVerticalScrollIndicator={false}>
           <View style={styles.topHeader}>
             <View style={styles.brandLockup}>
-              <View style={styles.brandMark}><Text style={styles.brandMarkText}>S</Text></View>
+              <View style={styles.brandMark}><AppLogo size={34} /></View>
               <Text style={styles.brandWord}>Sports<Text style={styles.brandAccent}>Scorer</Text></Text>
             </View>
             <Pressable accessibilityRole="button" style={styles.headerIcon} onPress={() => setSheet('sync')}>
@@ -1270,7 +1275,6 @@ const styles = StyleSheet.create({
   settingsHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 18 },
   settingsTitle: { color: NAVY, fontSize: 29, fontWeight: '900', letterSpacing: -0.8, marginTop: 3 },
   settingsAvatar: { width: 42, height: 42, borderRadius: 21, backgroundColor: '#DFEAFE', alignItems: 'center', justifyContent: 'center' },
-  settingsAvatarText: { color: BLUE, fontSize: 12, fontWeight: '900' },
   settingsProfileCard: {
     height: 72,
     borderRadius: 16,
@@ -1306,7 +1310,6 @@ const styles = StyleSheet.create({
   topHeader: { height: 45, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   brandLockup: { flexDirection: 'row', alignItems: 'center', gap: 9 },
   brandMark: { width: 34, height: 34, borderRadius: 11, backgroundColor: BLUE, alignItems: 'center', justifyContent: 'center', transform: [{ skewY: '-7deg' }] },
-  brandMarkText: { color: '#FFFFFF', fontSize: 24, lineHeight: 28, fontWeight: '900', fontStyle: 'italic' },
   brandWord: { color: NAVY, fontSize: 22, fontWeight: '900', fontStyle: 'italic', letterSpacing: -1 },
   brandAccent: { color: BLUE },
   headerIcon: { width: 38, height: 38, borderRadius: 13, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: LINE, alignItems: 'center', justifyContent: 'center' },

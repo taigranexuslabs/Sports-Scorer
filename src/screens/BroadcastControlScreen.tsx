@@ -1,10 +1,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { CameraType, CameraView, useCameraPermissions, useMicrophonePermissions } from 'expo-camera';
+import * as Clipboard from 'expo-clipboard';
 import * as ImagePicker from 'expo-image-picker';
-import { ArrowLeft, ArrowRight, Camera, ChevronRight, ImagePlus, MonitorPlay, Plus, Radio, Square, X } from 'lucide-react-native';
+import { ArrowLeft, ArrowRight, Camera, ChevronRight, ImagePlus, MonitorPlay, Plus, Radio, X } from 'lucide-react-native';
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Image, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Alert, Image, Linking, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { AppLogo } from '../components/AppLogo';
+import { InningsScore, Match, formatDelivery, formatOvers, getBattingTeam, getFieldingTeam } from '../../score-engine';
 
 const STORAGE_KEY = 'sports-scorer-broadcast-settings-v1';
 
@@ -16,6 +19,7 @@ type BroadcastSettings = {
   destination: Destination;
   streamKey: string;
   rtmpUrl: string;
+  streamUrl: string;
   overlayLook: OverlayLook;
   dashboardTheme: DashboardTheme;
   tournamentLogo: string;
@@ -31,6 +35,7 @@ const DEFAULTS: BroadcastSettings = {
   destination: 'YouTube',
   streamKey: '',
   rtmpUrl: '',
+  streamUrl: 'rtmp://a.rtmp.youtube.com/live2',
   overlayLook: 'Standard',
   dashboardTheme: 'Cricket Blue',
   tournamentLogo: '',
@@ -48,8 +53,12 @@ const THEMES: DashboardTheme[] = ['Midnight', 'Cricket Blue', 'Broadcaster'];
 
 export function BroadcastControlScreen({
   onClose,
+  match,
+  score,
 }: {
   onClose: () => void;
+  match: Match | null;
+  score: InningsScore | null;
 }) {
   const insets = useSafeAreaInsets();
   const cameraRef = useRef<CameraView>(null);
@@ -59,7 +68,6 @@ export function BroadcastControlScreen({
   const [facing, setFacing] = useState<CameraType>('back');
   const [cameraOn, setCameraOn] = useState(false);
   const [recording, setRecording] = useState(false);
-  const [live, setLive] = useState(false);
   const [previewVisible, setPreviewVisible] = useState(false);
   const [previewScene, setPreviewScene] = useState<'Live score' | 'Over summary' | 'Result card'>('Live score');
   const [connectedDevices, setConnectedDevices] = useState([
@@ -84,6 +92,45 @@ export function BroadcastControlScreen({
   const update = <K extends keyof BroadcastSettings>(key: K, value: BroadcastSettings[K]) => {
     setSettings((current) => ({ ...current, [key]: value }));
   };
+
+  const teamAName = match?.teamA || 'Team A';
+  const teamBName = match?.teamB || 'Team B';
+  const battingName = match ? getBattingTeam(match) : 'Batting team';
+  const fieldingName = match ? getFieldingTeam(match) : 'Fielding team';
+  const battingScore = score?.runs ?? 0;
+  const battingWickets = score?.wickets ?? 0;
+  const battingOvers = formatOvers(score?.legalBalls ?? 0);
+  const striker = score ? score.batterStats[score.striker] : null;
+  const nonStriker = score ? score.batterStats[score.nonStriker] : null;
+  const currentRunRate = score && score.legalBalls > 0
+    ? ((score.runs / score.legalBalls) * 6).toFixed(2)
+    : '0.00';
+  const requiredRuns = match?.target !== undefined && score
+    ? Math.max(0, match.target - score.runs)
+    : 0;
+  const remainingBalls = match && score
+    ? Math.max(0, match.oversLimit * 6 - score.legalBalls)
+    : 0;
+  const requiredRunRate = requiredRuns > 0 && remainingBalls > 0
+    ? ((requiredRuns / remainingBalls) * 6).toFixed(2)
+    : '0.00';
+  const recentDeliveries = match?.events.slice(-6) ?? [];
+
+  const resultTitle = (() => {
+    if (!match || !score) return 'Match result';
+    if (match.innings === 2 && match.target !== undefined) {
+      if (score.runs >= match.target) {
+        const wicketsRemaining = 10 - score.wickets;
+        return `${battingName} won by ${wicketsRemaining} wicket${wicketsRemaining === 1 ? '' : 's'}`;
+      }
+      if (match.inningsOneScore !== undefined) {
+        const margin = match.inningsOneScore - score.runs;
+        if (margin === 0) return 'Match tied';
+        return `${fieldingName} won by ${margin} run${margin === 1 ? '' : 's'}`;
+      }
+    }
+    return 'Match complete';
+  })();
 
   const ensurePermissions = async () => {
     if (!cameraPermission?.granted) {
@@ -157,28 +204,31 @@ export function BroadcastControlScreen({
   };
 
   const toggleLive = () => {
-    if (!live && settings.destination !== 'Custom RTMP' && !settings.streamKey.trim()) {
-      Alert.alert('Stream key required', `Add your ${settings.destination} stream key before going live.`);
-      return;
-    }
-    if (!live && settings.destination === 'Custom RTMP' && !settings.rtmpUrl.trim()) {
-      Alert.alert('RTMP URL required', 'Add the RTMP server URL before going live.');
-      return;
-    }
-    setLive((current) => !current);
+    Alert.alert(
+      'External encoder required',
+      'This Expo camera view is a preview only. Paste the stream URL and key into OBS, vMix, or a native broadcasting encoder to publish to YouTube.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Open YouTube Studio',
+          onPress: () => void Linking.openURL('https://studio.youtube.com'),
+        },
+      ],
+    );
   };
 
   return (
     <View style={styles.screen}>
       <View style={[styles.header, { paddingTop: insets.top + 10 }]}>
         <Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={onClose} style={styles.backButton}><ArrowLeft size={23} color="#102443" /></Pressable>
+        <AppLogo size={38} />
         <View style={styles.headerCopy}>
           <Text style={styles.headerTitle}>Broadcast Control</Text>
           <Text style={styles.headerSubtitle}>Cameras, live destinations and graphics</Text>
         </View>
-        <View style={[styles.liveBadge, live && styles.liveBadgeActive]}>
-          <View style={[styles.liveDot, live && styles.liveDotActive]} />
-          <Text style={[styles.liveText, live && styles.liveTextActive]}>{live ? 'ON AIR' : 'OFF AIR'}</Text>
+        <View style={styles.liveBadge}>
+          <View style={styles.liveDot} />
+          <Text style={styles.liveText}>PREVIEW</Text>
         </View>
       </View>
 
@@ -210,13 +260,25 @@ export function BroadcastControlScreen({
           ) : null}
         </View>
 
+        <View style={styles.matchSyncCard}>
+          <View style={[styles.matchSyncDot, match && styles.matchSyncDotActive]} />
+          <View style={styles.matchSyncCopy}>
+            <Text style={styles.matchSyncTitle}>{match ? 'Live match connected' : 'No active match'}</Text>
+            <Text style={styles.matchSyncMeta}>
+              {match && score
+                ? `${match.teamA} vs ${match.teamB} · ${battingName} ${battingScore}/${battingWickets} (${battingOvers})`
+                : 'Start or resume a match to send live scoring data'}
+            </Text>
+          </View>
+        </View>
+
         <View style={styles.actionRow}>
           <Pressable style={[styles.outlineButton, cameraOn && styles.outlineButtonActive]} onPress={toggleCamera}>
             <Text style={[styles.outlineButtonText, cameraOn && styles.outlineButtonTextActive]}>{cameraOn ? 'Turn Camera Off' : 'Turn Camera On'}</Text>
           </Pressable>
-          <Pressable style={[styles.goLiveButton, live && styles.goLiveButtonActive]} onPress={toggleLive}>
-            {live ? <Square size={14} color="#FFFFFF" fill="#FFFFFF" /> : <Radio size={16} color="#FFFFFF" />}
-            <Text style={styles.goLiveText}>{live ? 'End Live' : 'Go Live'}</Text>
+          <Pressable style={styles.goLiveButton} onPress={toggleLive}>
+            <Radio size={16} color="#FFFFFF" />
+            <Text style={styles.goLiveText}>Encoder Setup</Text>
           </Pressable>
         </View>
 
@@ -232,7 +294,18 @@ export function BroadcastControlScreen({
         <Text style={styles.sectionTitle}>Live destination</Text>
         <View style={styles.choiceRow}>
           {DESTINATIONS.map((item) => (
-            <Pressable key={item} onPress={() => update('destination', item)} style={[styles.choice, settings.destination === item && styles.choiceActive]}>
+            <Pressable
+              key={item}
+              onPress={() => {
+                update('destination', item);
+                update('streamUrl', item === 'YouTube'
+                  ? 'rtmp://a.rtmp.youtube.com/live2'
+                  : item === 'Facebook'
+                    ? 'rtmps://live-api-s.facebook.com:443/rtmp/'
+                    : settings.rtmpUrl);
+              }}
+              style={[styles.choice, settings.destination === item && styles.choiceActive]}
+            >
               <Text style={[styles.choiceText, settings.destination === item && styles.choiceTextActive]}>{item}</Text>
             </Pressable>
           ))}
@@ -240,7 +313,54 @@ export function BroadcastControlScreen({
         {settings.destination === 'Custom RTMP' ? (
           <TextInput value={settings.rtmpUrl} onChangeText={(value) => update('rtmpUrl', value)} placeholder="rtmp://server/live" placeholderTextColor="#96A3B6" style={styles.input} autoCapitalize="none" />
         ) : null}
-        <TextInput value={settings.streamKey} onChangeText={(value) => update('streamKey', value)} placeholder={`${settings.destination} stream key`} placeholderTextColor="#96A3B6" style={styles.input} secureTextEntry autoCapitalize="none" />
+        {settings.destination !== 'Custom RTMP' ? (
+          <>
+            <View style={styles.encoderField}>
+              <Text style={styles.fieldLabel}>Stream URL</Text>
+              <View style={styles.encoderValueRow}>
+                <Text numberOfLines={1} style={styles.encoderValue}>{settings.streamUrl}</Text>
+                <Pressable
+                  accessibilityRole="button"
+                  style={styles.copyButton}
+                  onPress={() => void Clipboard.setStringAsync(settings.streamUrl).then(() => Alert.alert('Copied', 'Stream URL copied to the clipboard.'))}
+                >
+                  <Text style={styles.copyButtonText}>Copy</Text>
+                </Pressable>
+              </View>
+            </View>
+          </>
+        ) : null}
+        <View style={styles.encoderField}>
+          <Text style={styles.fieldLabel}>Stream key</Text>
+          <View style={styles.encoderValueRow}>
+            <TextInput
+              value={settings.streamKey}
+              onChangeText={(value) => update('streamKey', value)}
+              placeholder={`${settings.destination} stream key`}
+              placeholderTextColor="#96A3B6"
+              style={styles.encoderInput}
+              secureTextEntry
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            <Pressable
+              accessibilityRole="button"
+              style={styles.copyButton}
+              onPress={() => void Clipboard.setStringAsync(settings.streamKey).then(() => {
+                if (settings.streamKey.trim()) Alert.alert('Copied', 'Stream key copied to the clipboard.');
+                else Alert.alert('No stream key', 'Paste the stream key into this field first.');
+              })}
+            >
+              <Text style={styles.copyButtonText}>Copy</Text>
+            </Pressable>
+          </View>
+        </View>
+        <View style={styles.encoderNotice}>
+          <Text style={styles.encoderNoticeTitle}>An encoder is required for YouTube</Text>
+          <Text style={styles.encoderNoticeCopy}>
+            Paste the Stream URL and Stream Key into OBS or vMix. This app preview is not an RTMP publisher yet.
+          </Text>
+        </View>
 
         <View style={styles.sectionHeading}>
           <Text style={styles.sectionTitle}>Connected devices</Text>
@@ -423,7 +543,7 @@ export function BroadcastControlScreen({
             {previewScene === 'Result card' ? (
               <View style={styles.resultPreviewCard}>
                 <Text style={styles.resultPreviewEyebrow}>MATCH RESULT</Text>
-                <Text style={styles.resultPreviewTitle}>Kalinga Warriors won by 33 runs</Text>
+                <Text style={styles.resultPreviewTitle}>{resultTitle}</Text>
               </View>
             ) : null}
 
@@ -438,21 +558,28 @@ export function BroadcastControlScreen({
                 ]}
               >
                 <View style={styles.overSummaryHeading}>
-                  <Text style={[styles.overSummaryLabel, settings.overlayLook === 'Classic' && styles.overSummaryTextClassic]}>OVER 18 COMPLETE</Text>
-                  <Text style={[styles.overSummaryTotal, settings.overlayLook === 'Classic' && styles.overSummaryTextClassic]}>13 RUNS · 1 WICKET</Text>
+                  <Text style={[styles.overSummaryLabel, settings.overlayLook === 'Classic' && styles.overSummaryTextClassic]}>
+                    OVER {Math.floor((score?.legalBalls ?? 0) / 6)} COMPLETE
+                  </Text>
+                  <Text style={[styles.overSummaryTotal, settings.overlayLook === 'Classic' && styles.overSummaryTextClassic]}>
+                    {battingScore}/{battingWickets} · {battingName.toUpperCase()}
+                  </Text>
                 </View>
                 <View style={styles.overSummaryFooter}>
                   <View style={styles.overSummaryTransition}>
-                    <Text style={[styles.overSummaryScore, settings.overlayLook === 'Classic' && styles.overSummaryTextClassic]}>165/5</Text>
+                    <Text style={[styles.overSummaryScore, settings.overlayLook === 'Classic' && styles.overSummaryTextClassic]}>{battingOvers} OV</Text>
                     <ArrowRight size={12} color={settings.overlayLook === 'Classic' ? '#6E422B' : '#FFFFFF'} />
-                    <Text style={[styles.overSummaryScore, settings.overlayLook === 'Classic' && styles.overSummaryTextClassic]}>178/6</Text>
+                    <Text style={[styles.overSummaryScore, settings.overlayLook === 'Classic' && styles.overSummaryTextClassic]}>{battingScore}/{battingWickets}</Text>
                   </View>
                   <View style={styles.overSummaryBalls}>
-                    {['1', '4', '0', '6', '2', 'W'].map((ball, index) => (
-                      <View key={`summary-${ball}-${index}`} style={[styles.overSummaryBall, settings.overlayLook === 'Neon' && styles.overSummaryBallNeon, settings.overlayLook === 'Classic' && styles.overSummaryBallClassic, ball === 'W' && styles.overSummaryBallWicket]}>
-                        <Text style={[styles.overSummaryBallText, ball === 'W' && styles.overSummaryBallWicketText]}>{ball}</Text>
+                    {(recentDeliveries.length ? recentDeliveries : []).map((delivery, index) => {
+                      const ball = formatDelivery(delivery);
+                      return (
+                      <View key={`summary-${delivery.id}-${index}`} style={[styles.overSummaryBall, settings.overlayLook === 'Neon' && styles.overSummaryBallNeon, settings.overlayLook === 'Classic' && styles.overSummaryBallClassic, delivery.dismissed && styles.overSummaryBallWicket]}>
+                        <Text style={[styles.overSummaryBallText, delivery.dismissed && styles.overSummaryBallWicketText]}>{ball}</Text>
                       </View>
-                    ))}
+                      );
+                    })}
                   </View>
                 </View>
               </View>
@@ -474,38 +601,52 @@ export function BroadcastControlScreen({
                       <Image source={{ uri: settings.teamALogo }} style={styles.scoreboardTeamLogo} />
                     ) : (
                       <View style={[styles.scoreboardTeamLogoFallback, styles.teamALogoFallback]}>
-                        <Text style={styles.scoreboardTeamLogoText}>K</Text>
+                        <Text style={styles.scoreboardTeamLogoText}>{teamAName.slice(0, 1).toUpperCase()}</Text>
                       </View>
                     )}
-                    <Text style={[styles.scoreboardTeamName, settings.overlayLook === 'Neon' && styles.scoreboardTeamNeon, settings.overlayLook === 'Classic' && styles.scoreboardTeamClassic]}>KAL</Text>
-                    <Text style={[styles.scoreboardScore, styles.scoreboardTeamScore, settings.overlayLook === 'Classic' && styles.scoreboardScoreClassic]}>178/6</Text>
-                    <Text style={[styles.scoreboardOvers, settings.overlayLook === 'Neon' && styles.scoreboardOversNeon, settings.overlayLook === 'Classic' && styles.scoreboardOversClassic]}>{previewScene === 'Over summary' ? '19.0' : '18.4'}</Text>
+                    <Text style={[styles.scoreboardTeamName, settings.overlayLook === 'Neon' && styles.scoreboardTeamNeon, settings.overlayLook === 'Classic' && styles.scoreboardTeamClassic]}>{teamAName.slice(0, 3).toUpperCase()}</Text>
+                    <Text style={[styles.scoreboardScore, styles.scoreboardTeamScore, settings.overlayLook === 'Classic' && styles.scoreboardScoreClassic]}>
+                      {match?.battingTeam === 'A' ? `${battingScore}/${battingWickets}` : `${match?.inningsOneScore ?? 0}/${match?.innings === 1 ? 0 : 0}`}
+                    </Text>
+                    <Text style={[styles.scoreboardOvers, settings.overlayLook === 'Neon' && styles.scoreboardOversNeon, settings.overlayLook === 'Classic' && styles.scoreboardOversClassic]}>{match?.battingTeam === 'A' ? battingOvers : '—'}</Text>
                   </View>
                   <View style={styles.scoreboardTeamRow}>
                     {settings.teamBLogo ? (
                       <Image source={{ uri: settings.teamBLogo }} style={styles.scoreboardTeamLogo} />
                     ) : (
                       <View style={[styles.scoreboardTeamLogoFallback, styles.teamBLogoFallback]}>
-                        <Text style={styles.scoreboardTeamLogoText}>E</Text>
+                        <Text style={styles.scoreboardTeamLogoText}>{teamBName.slice(0, 1).toUpperCase()}</Text>
                       </View>
                     )}
-                    <Text style={[styles.scoreboardTeamName, settings.overlayLook === 'Neon' && styles.scoreboardTeamNeon, settings.overlayLook === 'Classic' && styles.scoreboardTeamClassic]}>EVR</Text>
-                    <Text style={[styles.scoreboardScore, styles.scoreboardTeamScore, settings.overlayLook === 'Classic' && styles.scoreboardScoreClassic]}>140/8</Text>
-                    <Text style={[styles.scoreboardOvers, settings.overlayLook === 'Neon' && styles.scoreboardOversNeon, settings.overlayLook === 'Classic' && styles.scoreboardOversClassic]}>18.4</Text>
+                    <Text style={[styles.scoreboardTeamName, settings.overlayLook === 'Neon' && styles.scoreboardTeamNeon, settings.overlayLook === 'Classic' && styles.scoreboardTeamClassic]}>{teamBName.slice(0, 3).toUpperCase()}</Text>
+                    <Text style={[styles.scoreboardScore, styles.scoreboardTeamScore, settings.overlayLook === 'Classic' && styles.scoreboardScoreClassic]}>
+                      {match?.battingTeam === 'B' ? `${battingScore}/${battingWickets}` : `${match?.inningsOneScore ?? 0}/${match?.innings === 1 ? 0 : 0}`}
+                    </Text>
+                    <Text style={[styles.scoreboardOvers, settings.overlayLook === 'Neon' && styles.scoreboardOversNeon, settings.overlayLook === 'Classic' && styles.scoreboardOversClassic]}>{match?.battingTeam === 'B' ? battingOvers : '—'}</Text>
                   </View>
                 </View>
 
                 {previewScene === 'Live score' ? (
                   <View style={styles.scoreboardDetailBlock}>
-                    <Text style={[styles.scoreboardDetailName, settings.overlayLook === 'Classic' && styles.scoreboardDetailClassic]}>R. Sharma 72 (48)</Text>
-                    <Text style={[styles.scoreboardDetailName, settings.overlayLook === 'Classic' && styles.scoreboardDetailClassic]}>S. Thapa 31 (22)</Text>
-                    <Text style={[styles.scoreboardDetailMeta, settings.overlayLook === 'Neon' && styles.scoreboardMetaNeon, settings.overlayLook === 'Classic' && styles.scoreboardMetaClassic]}>M. Singh 2-28  •  CRR 9.54</Text>
+                    <Text style={[styles.scoreboardDetailName, settings.overlayLook === 'Classic' && styles.scoreboardDetailClassic]}>
+                      {score?.striker ?? 'Striker'} {striker?.runs ?? 0} ({striker?.balls ?? 0})
+                    </Text>
+                    <Text style={[styles.scoreboardDetailName, settings.overlayLook === 'Classic' && styles.scoreboardDetailClassic]}>
+                      {score?.nonStriker ?? 'Partner'} {nonStriker?.runs ?? 0} ({nonStriker?.balls ?? 0})
+                    </Text>
+                    <Text style={[styles.scoreboardDetailMeta, settings.overlayLook === 'Neon' && styles.scoreboardMetaNeon, settings.overlayLook === 'Classic' && styles.scoreboardMetaClassic]}>
+                      {match?.bowler ?? 'Bowler'}  •  CRR {currentRunRate}
+                    </Text>
                   </View>
                 ) : previewScene === 'Over summary' ? (
                   <View style={styles.scoreboardDetailBlock}>
-                    <Text style={[styles.scoreboardDetailName, settings.overlayLook === 'Classic' && styles.scoreboardDetailClassic]}>CHASE STATUS</Text>
-                    <Text style={[styles.scoreboardDetailName, settings.overlayLook === 'Classic' && styles.scoreboardDetailClassic]}>EVR NEED 39 OFF 8</Text>
-                    <Text style={[styles.scoreboardDetailMeta, settings.overlayLook === 'Neon' && styles.scoreboardMetaNeon, settings.overlayLook === 'Classic' && styles.scoreboardMetaClassic]}>REQUIRED RATE 29.25</Text>
+                    <Text style={[styles.scoreboardDetailName, settings.overlayLook === 'Classic' && styles.scoreboardDetailClassic]}>{match?.target ? 'CHASE STATUS' : 'INNINGS STATUS'}</Text>
+                    <Text style={[styles.scoreboardDetailName, settings.overlayLook === 'Classic' && styles.scoreboardDetailClassic]}>
+                      {match?.target ? `${battingName.toUpperCase()} NEED ${requiredRuns} OFF ${remainingBalls}` : `${battingName.toUpperCase()} ${battingScore}/${battingWickets}`}
+                    </Text>
+                    <Text style={[styles.scoreboardDetailMeta, settings.overlayLook === 'Neon' && styles.scoreboardMetaNeon, settings.overlayLook === 'Classic' && styles.scoreboardMetaClassic]}>
+                      {match?.target ? `REQUIRED RATE ${requiredRunRate}` : `CURRENT RATE ${currentRunRate}`}
+                    </Text>
                   </View>
                 ) : null}
 
@@ -563,6 +704,12 @@ const styles = StyleSheet.create({
   liveTextActive: { color: '#D92D39' },
   content: { paddingHorizontal: 16, paddingTop: 14 },
   previewCard: { height: 220, borderRadius: 18, overflow: 'hidden', backgroundColor: '#0B1526' },
+  matchSyncCard: { minHeight: 58, borderRadius: 14, borderWidth: 1, borderColor: '#DDE6F2', backgroundColor: '#FFFFFF', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, marginTop: 10 },
+  matchSyncDot: { width: 9, height: 9, borderRadius: 5, backgroundColor: '#AAB5C6', marginRight: 10 },
+  matchSyncDotActive: { backgroundColor: '#22C55E' },
+  matchSyncCopy: { flex: 1 },
+  matchSyncTitle: { color: '#102443', fontSize: 12, fontWeight: '800' },
+  matchSyncMeta: { color: '#71809A', fontSize: 10, marginTop: 3 },
   camera: { flex: 1 },
   previewPlaceholder: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   previewTitle: { color: '#FFFFFF', fontSize: 16, fontWeight: '800', marginTop: 8 },
@@ -591,6 +738,15 @@ const styles = StyleSheet.create({
   addDeviceButton: { flexDirection: 'row', alignItems: 'center', gap: 3, marginTop: 16 },
   addLink: { color: '#0867E8', fontSize: 10, fontWeight: '800' },
   choiceRow: { flexDirection: 'row', gap: 7, marginBottom: 8 },
+  encoderField: { marginTop: 8 },
+  encoderValueRow: { height: 46, borderRadius: 11, borderWidth: 1, borderColor: '#DEE6F1', backgroundColor: '#FFFFFF', flexDirection: 'row', alignItems: 'center', overflow: 'hidden' },
+  encoderValue: { flex: 1, paddingHorizontal: 12, color: '#102443', fontSize: 11, fontWeight: '600' },
+  encoderInput: { flex: 1, height: 44, paddingHorizontal: 12, color: '#102443', fontSize: 12 },
+  copyButton: { height: 32, minWidth: 58, borderRadius: 8, backgroundColor: '#EDF4FF', alignItems: 'center', justifyContent: 'center', marginRight: 7 },
+  copyButtonText: { color: '#0867E8', fontSize: 10, fontWeight: '800' },
+  encoderNotice: { borderRadius: 11, backgroundColor: '#FFF7E8', borderWidth: 1, borderColor: '#F3D7A3', paddingHorizontal: 12, paddingVertical: 10, marginTop: 10 },
+  encoderNoticeTitle: { color: '#72501C', fontSize: 11, fontWeight: '800' },
+  encoderNoticeCopy: { color: '#866A3A', fontSize: 10, lineHeight: 15, marginTop: 3 },
   choice: { flex: 1, minHeight: 42, alignItems: 'center', justifyContent: 'center', borderRadius: 11, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#DEE6F1', paddingHorizontal: 5 },
   choiceActive: { backgroundColor: '#EAF2FF', borderColor: '#AFCBFF' },
   choiceText: { color: '#5D6B82', fontSize: 9, fontWeight: '800', textAlign: 'center' },
