@@ -14,6 +14,7 @@ export type Delivery = {
 };
 
 export type Match = {
+  localId?: string;
   tournament: string;
   venue?: string;
   matchDate?: string;

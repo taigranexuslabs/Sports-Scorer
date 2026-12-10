@@ -27,7 +27,7 @@ Expo Go prototype for the SportsScorer cricket scoring flow.
 - Local match save/restore on the device.
 - Native share-sheet summary and a sync-status screen.
 
-Scores are stored locally only. Authentication, cloud sync, public score pages, tournament administration, and OBS/broadcast overlays need a backend and are not connected in this Expo Go prototype.
+Scores are saved on-device. Live OBS/PRISM Desktop overlays use the standalone backend described below.
 
 ## Monorepo layout
 
@@ -37,7 +37,7 @@ The PDF architecture is represented in the workspace folders:
 - `apps/dashboard` - tournament administration screens
 - `apps/overlay` - OBS score bar
 - `apps/public` - public match and tournament pages
-- `apps/api` - REST and realtime backend boundary
+- `server` - standalone REST backend for mobile and web clients
 - `packages/engine` - pure cricket rules
 - `packages/shared` - shared types and constants
 - `packages/ui` - shared interface components
@@ -45,32 +45,62 @@ The PDF architecture is represented in the workspace folders:
 - `supabase/migrations` - database migrations
 - `supabase/functions` - optional edge functions
 
-## Supabase setup
+## Local backend (temporary)
 
-1. Copy `.env.example` to `.env`.
-2. Add `EXPO_PUBLIC_SUPABASE_URL` and `EXPO_PUBLIC_SUPABASE_ANON_KEY`.
-3. Apply [supabase/migrations/20261209000000_initial_schema.sql](./supabase/migrations/20261209000000_initial_schema.sql).
-4. Deploy `supabase/functions/events` and `supabase/functions/overlay-session`.
-5. Restart Expo with `npm start`.
+The standalone REST backend lives in `server/` and stores overlay sessions in `server/data/overlay-sessions.json`. That data file is ignored by Git. For repo-local testing it serves the Browser Source page at `http://localhost:4310/overlay`. The API is isolated in `server/` and can be hosted separately later; host the overlay page separately too, and set `EXPO_PUBLIC_OVERLAY_BASE_URL` to that page's URL.
 
-Without Supabase environment variables, the app continues to run in local-demo mode.
+1. In the repository root, start the backend:
+
+   ```powershell
+   npm run backend
+   ```
+
+2. Check `http://localhost:4310/health`, then start Expo in a second terminal:
+
+   ```powershell
+   npx expo start
+   ```
+
+Stop the backend with Ctrl+C. `npm run backend:start` runs it without watch mode. No extra environment variables are needed when Expo and OBS/Prism run on the same computer.
+
+The default server binds to `127.0.0.1`. To score from a physical phone on the same Wi-Fi, set the backend host to the computer's LAN interface and use the computer's LAN IP in both `.env` URLs. In a separate PowerShell terminal:
+
+```powershell
+$env:HOST="0.0.0.0"
+npm run backend
+```
+
+For example, add `EXPO_PUBLIC_BACKEND_URL=http://192.168.1.20:4310` and `EXPO_PUBLIC_OVERLAY_BASE_URL=http://192.168.1.20:4310/overlay` to your existing `.env`, replacing the IP with the computer's actual address. Restart Expo after changing `.env`. On a phone, `localhost` means the phone itself, not the computer. `.env.example` shows the default localhost values.
+
+The REST API is shared by the mobile app and the future desktop web client:
+
+- `GET /health`
+- `POST /api/overlay-sessions` creates a read link and a separate scorer write token.
+- `PUT /api/overlay-sessions/:sessionId` publishes an updated score.
+- `POST /api/overlay-sessions/:sessionId/assets/:assetKey` uploads a private team or sponsor logo.
+- `GET /api/overlay-sessions/:sessionId/assets/:assetKey?token=...` serves a logo to the overlay page.
+- `POST /api/overlay/read` reads the score using the link token.
+- `DELETE /api/overlay-sessions/:sessionId` revokes the link.
+
+This JSON-file backend is for local development only. Binding it to `0.0.0.0` exposes it to devices on your network; use it only on a trusted network. The existing `supabase/` schema and Edge Function are a separate cloud deployment path for later.
 
 ## Broadcast control
 
-The home and scoring screens now open the Broadcast Control screen. It includes:
+Broadcast Control has separate OBS Studio and PRISM Desktop choices. Each uses the same private, read-only Browser Source URL; add that URL as a Browser Source in the selected desktop encoder, then capture video and configure YouTube output there. SportsScorer does not encode or send camera video.
 
-- Device camera preview, front/back switching, frame capture and local recording
-- YouTube, Facebook and custom RTMP destination fields
-- Multiple camera/device cards
-- Five score overlay looks: Standard, Strip, Pavilion, Neon and Classic
-- Midnight, Cricket Blue and Broadcaster dashboard themes
-- Team A, Team B, tournament and sponsor logo uploads, shown in the scoreboard preview
-- Visual mini-previews for all five scoreboard styles and each dashboard theme
-- Full match preview scenes for live score, over summary and result card
-- Sponsor ticker, match clock and required run-rate toggles
-- Full live match preview with a bottom broadcast scoreboard
+The URL is a bearer link: anyone who has it can view the score until it expires after seven days or the scorer revokes it in the app. Score updates are written to the local backend, and the overlay page polls for changes.
 
-The app now includes a native H.264/AAC RTMP publisher for YouTube, Facebook and custom RTMP destinations, with adaptive bitrate and reconnect handling. It targets 1080p and requires an Android or iOS development/production build; Expo Go does not include the native publisher. Configure the destination URL and stream key in Broadcast Control.
+The Overlay Graphics editor offers six match-specific broadcast looks: Sky Blue, Midnight, Stadium Live, Champion Gold, Redline, and Ice Blue. Select a look from its visual preview, edit display names and match details, and add match, team, or sponsor logos. Changes sync to the live overlay. Image files are uploaded to the private overlay session so the encoder can load them from the backend; local phone file paths are not used in the Browser Source. Revoke the link to make both the score and its images inaccessible.
 
-The current publisher sends camera video only. Score graphics remain a local preview and are not yet composited into the outgoing video; device-verified 4K capture and automatic resolution fallback are also not implemented. Multi-device transport and cloud logo storage still require the production backend.
+The overlay is a transparent 1920 × 1080 page. The match name and logo sit in a separate badge at the top left; the lower bar displays both teams, the live score, overs, batter details, and run rate. Sponsor logos have a dedicated side panel on wide layouts and move to a full-width row on narrow screens.
+
+### Remote-control OBS or PRISM Desktop
+
+The Broadcast Control screen can connect to OBS Studio or PRISM Desktop over the OBS WebSocket protocol. In the encoder, open **Tools > WebSocket Server Settings**, enable the server, keep authentication enabled, and set a password. The default WebSocket port is `4455`.
+
+On the phone, use the computer's Wi-Fi IPv4 address (not `localhost`), port `4455`, and the WebSocket password. Keep the phone and computer on the same trusted Wi-Fi network. The app remembers the host and port but does not save the password.
+
+Once connected, SportsScorer can switch program scenes, show or hide sources in the active scene (including cameras and graphics), mute or unmute the encoder's global microphone and desktop-audio inputs, and start or stop streaming. Scene/source names and stream output are configured in OBS or PRISM Desktop.
+
+This remote control does not connect to PRISM Live Studio Mobile; control its camera and stream in the PRISM app. Do not expose the OBS WebSocket port to the public internet.
 # Sports-Scorer

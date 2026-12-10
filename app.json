@@ -7,6 +7,15 @@
     "backgroundColor": "#0B1020",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
+    "plugins": [
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "SportsScorer uses selected photos for team and sponsor logos in match overlays.",
+          "microphonePermission": false
+        }
+      ]
+    ],
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
@@ -24,29 +33,8 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "permissions": [
-        "android.permission.CAMERA",
-        "android.permission.RECORD_AUDIO"
-      ],
       "package": "com.anonymous.sportsscorer"
     },
-    "plugins": [
-      [
-        "expo-camera",
-        {
-          "cameraPermission": "Allow SportsScorer to use the camera for live match coverage.",
-          "microphonePermission": "Allow SportsScorer to record match commentary.",
-          "recordAudioAndroid": true
-        }
-      ],
-      [
-        "expo-image-picker",
-        {
-          "photosPermission": "Allow SportsScorer to upload tournament logos and sponsor artwork."
-        }
-      ],
-      "react-native-nitro-rtmp-publisher"
-    ],
     "web": {
       "favicon": "./assets/favicon.png"
     }

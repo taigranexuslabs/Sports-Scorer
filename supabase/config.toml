@@ -1,0 +1,4 @@
+project_id = "sports-scorer"
+
+[functions.overlay-session]
+verify_jwt = false

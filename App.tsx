@@ -56,10 +56,34 @@ const LINE = '#E5EBF4';
 const STORAGE_KEY = 'sports-scorer-local-match-v1';
 const SETTINGS_STORAGE_KEY = 'sports-scorer-settings-v1';
 let deliveryIdSequence = 0;
+let matchIdSequence = 0;
 
-function createDeliveryId(): string {
-  deliveryIdSequence += 1;
-  return `delivery-${deliveryIdSequence}`;
+function createDeliveryId(existingIds: ReadonlySet<string> = new Set()): string {
+  let id: string;
+  do {
+    deliveryIdSequence += 1;
+    id = `delivery-${Date.now().toString(36)}-${deliveryIdSequence}`;
+  } while (existingIds.has(id));
+  return id;
+}
+
+function ensureUniqueDeliveryIds(events: Delivery[]): Delivery[] {
+  const seenIds = new Set<string>();
+  return events.map((event) => {
+    if (event.id && !seenIds.has(event.id)) {
+      seenIds.add(event.id);
+      return event;
+    }
+
+    const id = createDeliveryId(seenIds);
+    seenIds.add(id);
+    return { ...event, id };
+  });
+}
+
+function createLocalMatchId(): string {
+  matchIdSequence += 1;
+  return `match-${Date.now().toString(36)}-${matchIdSequence.toString(36)}`;
 }
 
 type Screen = 'home' | 'setup' | 'scoring' | 'broadcast';
@@ -128,6 +152,7 @@ function isMatch(value: unknown): value is Match {
   if (!value || typeof value !== 'object') return false;
   const candidate = value as Partial<Match>;
   return (
+    (candidate.localId === undefined || typeof candidate.localId === 'string') &&
     typeof candidate.teamA === 'string' &&
     typeof candidate.teamB === 'string' &&
     Array.isArray(candidate.events) &&
@@ -339,7 +364,10 @@ function ScorerApp() {
         if (!active || !saved) return;
         const parsed: unknown = JSON.parse(saved);
         if (!isMatch(parsed)) throw new Error('Saved match data is not valid.');
-        setMatch(parsed);
+        const restored = parsed;
+        restored.events = ensureUniqueDeliveryIds(restored.events);
+        if (!restored.localId) restored.localId = createLocalMatchId();
+        setMatch(restored);
       })
       .catch((error: unknown) => {
         if (active) {
@@ -436,6 +464,7 @@ function ScorerApp() {
       return;
     }
     setMatch({
+      localId: createLocalMatchId(),
       tournament: tournament.trim() || 'Friendly match',
       venue: venue.trim(),
       matchDate: matchDate.trim(),
@@ -464,6 +493,7 @@ function ScorerApp() {
     const quickTeamA = teamA.trim() || 'Team A';
     const quickTeamB = teamB.trim() || 'Team B';
     setMatch({
+      localId: createLocalMatchId(),
       tournament: 'Quick Match',
       matchFormat: 'T10',
       teamA: quickTeamA,
@@ -504,7 +534,7 @@ function ScorerApp() {
     setRunTapLocked(true);
     setTimeout(() => setRunTapLocked(false), 250);
     pushDelivery({
-      id: createDeliveryId(),
+      id: createDeliveryId(new Set(match.events.map((event) => event.id))),
       batter: score.striker,
       bowler: match.bowler,
       totalRuns: runs,
@@ -520,7 +550,7 @@ function ScorerApp() {
       return;
     }
     pushDelivery({
-      id: createDeliveryId(),
+      id: createDeliveryId(new Set(match.events.map((event) => event.id))),
       batter: score.striker,
       bowler: match.bowler,
       totalRuns: 0,
@@ -546,7 +576,7 @@ function ScorerApp() {
     const batterRuns = isNoBall || extraKind === 'Overthrow' ? extraRuns : 0;
     const totalRuns = isPenalty ? 5 : extraRuns + (isWide || isNoBall ? 1 : 0);
     pushDelivery({
-      id: createDeliveryId(),
+      id: createDeliveryId(new Set(match.events.map((event) => event.id))),
       batter: score.striker,
       bowler: match.bowler,
       totalRuns,
@@ -654,13 +684,12 @@ function ScorerApp() {
   return (
     <View style={styles.root}>
       <StatusBar style={screen === 'scoring' && match?.status === 'active' ? 'light' : 'dark'} />
-      {screen === 'broadcast' ? (
-        <BroadcastControlScreen
-          match={match}
-          score={score}
-          onClose={() => setScreen(match ? 'scoring' : 'home')}
-        />
-      ) : null}
+      <BroadcastControlScreen
+        isVisible={screen === 'broadcast'}
+        match={match}
+        score={score}
+        onClose={() => setScreen(match ? 'scoring' : 'home')}
+      />
       {screen === 'home' && selectedTab === 'settings' ? (
         <ScrollView
           contentContainerStyle={[styles.settingsScroll, { paddingTop: insets.top + 10, paddingBottom: 34 + insets.bottom }]}
