@@ -3,19 +3,28 @@ export type ExtraKind = 'Wide' | 'No ball' | 'Bye' | 'Leg bye' | 'Overthrow' | '
 export type Delivery = {
   id: string;
   batter: string;
+  bowler: string;
   totalRuns: number;
   batterRuns: number;
   legal: boolean;
   label: string;
   dismissed?: string;
   replacement?: string;
+  fielder?: string;
 };
 
 export type Match = {
   tournament: string;
+  venue?: string;
+  matchDate?: string;
+  matchFormat?: 'T10' | 'T20' | 'ODI' | 'Custom';
   teamA: string;
   teamB: string;
+  teamAPlayers?: string[];
+  teamBPlayers?: string[];
   battingTeam: 'A' | 'B';
+  tossWinner?: 'A' | 'B';
+  tossDecision?: 'bat' | 'bowl';
   oversLimit: number;
   innings: 1 | 2;
   target?: number;
@@ -80,12 +89,14 @@ export function deriveInnings(match: Match): InningsScore {
     score.extras += event.totalRuns - event.batterRuns;
     if (event.legal) {
       score.legalBalls += 1;
-      score.bowlerBalls += 1;
+      if (event.bowler === match.bowler) score.bowlerBalls += 1;
     }
-    if (event.label === 'Wd' || event.label === 'Nb') {
-      score.bowlerRuns += event.totalRuns;
-    } else if (event.label !== 'B' && event.label !== 'Lb' && event.label !== 'P') {
-      score.bowlerRuns += event.batterRuns;
+    if (event.bowler === match.bowler) {
+      if (event.label === 'Wd' || event.label === 'Nb') {
+        score.bowlerRuns += event.totalRuns;
+      } else if (event.label !== 'B' && event.label !== 'Lb' && event.label !== 'P') {
+        score.bowlerRuns += event.batterRuns;
+      }
     }
     if (event.dismissed) score.wickets += 1;
 

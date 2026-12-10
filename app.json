@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "sports-scorer",
+    "name": "SportsScorer",
     "slug": "sports-scorer",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -18,6 +18,22 @@
       },
       "predictiveBackGestureEnabled": false
     },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow SportsScorer to use the camera for live match coverage.",
+          "microphonePermission": "Allow SportsScorer to record match commentary.",
+          "recordAudioAndroid": true
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow SportsScorer to upload tournament logos and sponsor artwork."
+        }
+      ]
+    ],
     "web": {
       "favicon": "./assets/favicon.png"
     }
