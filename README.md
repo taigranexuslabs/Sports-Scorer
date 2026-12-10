@@ -70,5 +70,7 @@ The home and scoring screens now open the Broadcast Control screen. It includes:
 - Sponsor ticker, match clock and required run-rate toggles
 - Full live match preview with a bottom broadcast scoreboard
 
-RTMP publishing, multi-device transport and cloud logo storage require the production backend or a development build with a native streaming encoder. These controls persist locally until that infrastructure is connected.
+The app now includes a native H.264/AAC RTMP publisher for YouTube, Facebook and custom RTMP destinations, with adaptive bitrate and reconnect handling. It targets 1080p and requires an Android or iOS development/production build; Expo Go does not include the native publisher. Configure the destination URL and stream key in Broadcast Control.
+
+The current publisher sends camera video only. Score graphics remain a local preview and are not yet composited into the outgoing video; device-verified 4K capture and automatic resolution fallback are also not implemented. Multi-device transport and cloud logo storage still require the production backend.
 # Sports-Scorer

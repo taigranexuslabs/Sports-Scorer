@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { StatusBar } from 'expo-status-bar';
-import React, { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import React, { ReactNode, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   CalendarDays,
@@ -307,7 +307,7 @@ function ScorerApp() {
   const [keepScreenAwake, setKeepScreenAwake] = useState(false);
   const [undoSnapshot, setUndoSnapshot] = useState<Match | null>(null);
   const [fielder, setFielder] = useState('');
-  const lastRunTap = useRef(0);
+  const [runTapLocked, setRunTapLocked] = useState(false);
 
   const score = useMemo(() => (match ? deriveInnings(match) : null), [match]);
   const matchResult = useMemo<ResultText>(() => {
@@ -500,10 +500,9 @@ function ScorerApp() {
   };
 
   const addRuns = (runs: number) => {
-    if (!match || !score) return;
-    const now = Date.now();
-    if (now - lastRunTap.current < 250) return;
-    lastRunTap.current = now;
+    if (!match || !score || runTapLocked) return;
+    setRunTapLocked(true);
+    setTimeout(() => setRunTapLocked(false), 250);
     pushDelivery({
       id: createDeliveryId(),
       batter: score.striker,

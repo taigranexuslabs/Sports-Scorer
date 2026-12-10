@@ -23,7 +23,12 @@
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO"
+      ],
+      "package": "com.anonymous.sportsscorer"
     },
     "plugins": [
       [
@@ -39,7 +44,8 @@
         {
           "photosPermission": "Allow SportsScorer to upload tournament logos and sponsor artwork."
         }
-      ]
+      ],
+      "react-native-nitro-rtmp-publisher"
     ],
     "web": {
       "favicon": "./assets/favicon.png"

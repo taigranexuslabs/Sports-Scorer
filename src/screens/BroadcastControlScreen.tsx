@@ -3,11 +3,14 @@ import { CameraType, CameraView, useCameraPermissions, useMicrophonePermissions 
 import * as Clipboard from 'expo-clipboard';
 import * as ImagePicker from 'expo-image-picker';
 import { ArrowLeft, ArrowRight, Camera, ChevronRight, ImagePlus, MonitorPlay, Plus, Radio, X } from 'lucide-react-native';
-import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Image, Linking, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { callback } from 'react-native-nitro-modules';
+import { requestRtmpPermissions, RtmpPublisherView, type RtmpPublisherViewMethods } from 'react-native-nitro-rtmp-publisher';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, UIManager, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppLogo } from '../components/AppLogo';
 import { InningsScore, Match, formatDelivery, formatOvers, getBattingTeam, getFieldingTeam } from '../../score-engine';
+import { createRtmpStreamUrl } from '../services/rtmpStream';
 
 const STORAGE_KEY = 'sports-scorer-broadcast-settings-v1';
 
@@ -29,6 +32,7 @@ type BroadcastSettings = {
   showSponsor: boolean;
   showMatchTime: boolean;
   showRunRate: boolean;
+  autoGraphics: boolean;
 };
 
 const DEFAULTS: BroadcastSettings = {
@@ -45,6 +49,7 @@ const DEFAULTS: BroadcastSettings = {
   showSponsor: true,
   showMatchTime: true,
   showRunRate: true,
+  autoGraphics: true,
 };
 
 const DESTINATIONS: Destination[] = ['YouTube', 'Facebook', 'Custom RTMP'];
@@ -62,17 +67,64 @@ export function BroadcastControlScreen({
 }) {
   const insets = useSafeAreaInsets();
   const cameraRef = useRef<CameraView>(null);
+  const publisherRef = useRef<RtmpPublisherViewMethods | null>(null);
+  const pendingStreamUrl = useRef<string | null>(null);
+  const streamRequested = useRef(false);
+  const facingRef = useRef<CameraType>('back');
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const [microphonePermission, requestMicrophonePermission] = useMicrophonePermissions();
   const [settings, setSettings] = useState<BroadcastSettings>(DEFAULTS);
   const [facing, setFacing] = useState<CameraType>('back');
   const [cameraOn, setCameraOn] = useState(false);
   const [recording, setRecording] = useState(false);
+  const [publisherMounted, setPublisherMounted] = useState(false);
+  const [streamStatus, setStreamStatus] = useState<'idle' | 'connecting' | 'live' | 'reconnecting' | 'failed'>('idle');
   const [previewVisible, setPreviewVisible] = useState(false);
-  const [previewScene, setPreviewScene] = useState<'Live score' | 'Over summary' | 'Result card'>('Live score');
+  const [previewScene, setPreviewScene] = useState<'Live score' | 'Match preview' | 'Over summary' | 'Batting card' | 'Scorecard' | 'Result card'>('Live score');
   const [connectedDevices, setConnectedDevices] = useState([
     { id: 'camera-main', name: 'Main pitch camera', role: 'Program', status: 'Connected' },
   ]);
+
+  useEffect(() => {
+    facingRef.current = facing;
+  }, [facing]);
+
+  const publisherHybridRef = useMemo(() => callback((publisher: RtmpPublisherViewMethods) => {
+    publisherRef.current = publisher;
+    publisher.setOnConnectionEvent((event) => {
+      if (event === 'connectionStarted') setStreamStatus('connecting');
+      if (event === 'connectionSuccess') setStreamStatus('live');
+      if (event === 'disconnect') setStreamStatus(streamRequested.current ? 'reconnecting' : 'idle');
+      if (event === 'connectionFailed') {
+        setStreamStatus('failed');
+        streamRequested.current = false;
+        Alert.alert('Stream connection failed', 'Check the stream URL, key, and network connection.');
+      }
+    });
+
+    try {
+      const rotation = publisher.getCameraOrientation();
+      const videoReady = publisher.prepareVideo(1920, 1080, 30, 6_000_000, 2, rotation);
+      const audioReady = publisher.prepareAudio(128_000, 44_100, true);
+      if (!videoReady || !audioReady) {
+        setPublisherMounted(false);
+        setStreamStatus('failed');
+        Alert.alert('Encoder setup failed', 'This device could not prepare the live video and audio encoders.');
+        return;
+      }
+
+      publisher.setAutoReconnect(5, 3_000);
+      publisher.setAdaptiveBitrate(6_000_000, 20, 10);
+      publisher.startPreview(facingRef.current, 1920, 1080);
+
+      const streamUrl = pendingStreamUrl.current;
+      if (streamUrl) publisher.startStream(streamUrl);
+    } catch {
+      setPublisherMounted(false);
+      setStreamStatus('failed');
+      Alert.alert('Encoder setup failed', 'The native streaming encoder could not be initialized.');
+    }
+  }), []);
 
   useEffect(() => {
     AsyncStorage.getItem(STORAGE_KEY).then((saved) => {
@@ -88,6 +140,22 @@ export function BroadcastControlScreen({
   useEffect(() => {
     AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(settings)).catch(() => undefined);
   }, [settings]);
+
+  useEffect(() => {
+    if (!settings.autoGraphics || !match) return;
+    const lastDelivery = match.events[match.events.length - 1];
+    let nextScene: typeof previewScene | null = null;
+    if (match.status === 'complete') {
+      nextScene = 'Result card';
+    } else if (lastDelivery?.dismissed) {
+      nextScene = 'Batting card';
+    } else if (lastDelivery?.batterRuns === 4 || lastDelivery?.batterRuns === 6) {
+      nextScene = 'Over summary';
+    }
+    if (!nextScene) return;
+    const timer = setTimeout(() => setPreviewScene(nextScene), 0);
+    return () => clearTimeout(timer);
+  }, [match, settings.autoGraphics]);
 
   const update = <K extends keyof BroadcastSettings>(key: K, value: BroadcastSettings[K]) => {
     setSettings((current) => ({ ...current, [key]: value }));
@@ -203,19 +271,66 @@ export function BroadcastControlScreen({
     ]);
   };
 
-  const toggleLive = () => {
-    Alert.alert(
-      'External encoder required',
-      'This Expo camera view is a preview only. Paste the stream URL and key into OBS, vMix, or a native broadcasting encoder to publish to YouTube.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Open YouTube Studio',
-          onPress: () => void Linking.openURL('https://studio.youtube.com'),
-        },
-      ],
-    );
+  const stopBroadcast = () => {
+    streamRequested.current = false;
+    pendingStreamUrl.current = null;
+    publisherRef.current?.stopStream();
+    publisherRef.current?.stopPreview();
+    publisherRef.current = null;
+    setPublisherMounted(false);
+    setStreamStatus('idle');
   };
+
+  const toggleLive = async () => {
+    if (publisherMounted) {
+      stopBroadcast();
+      return;
+    }
+    if (Platform.OS === 'web') {
+      Alert.alert('Native build required', 'In-app live streaming is available in Android and iOS development builds.');
+      return;
+    }
+    if (!UIManager.getViewManagerConfig('RtmpPublisherView')) {
+      Alert.alert('Development build required', 'Create and install a SportsScorer development build to use the native streaming encoder. Expo Go does not include it.');
+      return;
+    }
+
+    const baseUrl = settings.destination === 'Custom RTMP' ? settings.rtmpUrl : settings.streamUrl;
+    let streamUrl: string;
+    try {
+      streamUrl = createRtmpStreamUrl(baseUrl, settings.streamKey);
+    } catch (error) {
+      Alert.alert('Stream details required', error instanceof Error ? error.message : 'Enter a valid stream URL and key.');
+      return;
+    }
+
+    try {
+      const permissions = await requestRtmpPermissions();
+      if (!permissions.granted) {
+        Alert.alert('Permissions required', 'Camera and microphone access are required to start a live stream.');
+        return;
+      }
+    } catch {
+      Alert.alert('Native build required', 'The streaming module is unavailable. Install a SportsScorer development build, then try again.');
+      return;
+    }
+
+    if (recording) {
+      cameraRef.current?.stopRecording();
+      setRecording(false);
+    }
+    if (cameraOn) setCameraOn(false);
+    pendingStreamUrl.current = streamUrl;
+    streamRequested.current = true;
+    setStreamStatus('connecting');
+    setPublisherMounted(true);
+  };
+
+  useEffect(() => () => {
+    streamRequested.current = false;
+    publisherRef.current?.stopStream();
+    publisherRef.current?.stopPreview();
+  }, []);
 
   return (
     <View style={styles.screen}>
@@ -227,14 +342,36 @@ export function BroadcastControlScreen({
           <Text style={styles.headerSubtitle}>Cameras, live destinations and graphics</Text>
         </View>
         <View style={styles.liveBadge}>
-          <View style={styles.liveDot} />
-          <Text style={styles.liveText}>PREVIEW</Text>
+          <View style={[styles.liveDot, streamStatus === 'live' && styles.liveDotActive]} />
+          <Text style={styles.liveText}>
+            {streamStatus === 'live' ? 'LIVE' : streamStatus === 'connecting' || streamStatus === 'reconnecting' ? 'CONNECTING' : 'PREVIEW'}
+          </Text>
         </View>
       </View>
 
       <ScrollView contentContainerStyle={[styles.content, { paddingBottom: 32 + insets.bottom }]}>
         <View style={styles.previewCard}>
-          {cameraOn && !previewVisible ? (
+          {publisherMounted ? (
+            <RtmpPublisherView
+              style={styles.camera}
+              forceHardwareCodec
+              videoCodec="h264"
+              audioCodec="aac"
+              aspectRatioMode="fill"
+              mirrorPreview={false}
+              mirrorStream={false}
+              thermalWarningThreshold="severe"
+              audioSource="camcorder"
+              noiseSuppression={false}
+              autoRotateStream
+              streamMode="balanced"
+              foregroundServiceTitle="SportsScorer Live"
+              foregroundServiceText="Streaming match video"
+              foregroundServiceIcon=""
+              pictureInPictureEnabled={false}
+              hybridRef={publisherHybridRef}
+            />
+          ) : cameraOn && !previewVisible ? (
             <CameraView ref={cameraRef} style={styles.camera} facing={facing} mode="video" />
           ) : !cameraOn ? (
             <View style={styles.previewPlaceholder}>
@@ -247,7 +384,14 @@ export function BroadcastControlScreen({
               <Text style={styles.previewCopy}>Camera preview is shown in the full match preview</Text>
             </View>
           )}
-          {cameraOn && !previewVisible ? (
+          {publisherMounted && !previewVisible ? (
+            <View style={styles.cameraControls}>
+              <Pressable style={styles.cameraButton} onPress={() => publisherRef.current?.switchCamera()}>
+                <Text style={styles.cameraButtonText}>Flip</Text>
+              </Pressable>
+              <Text style={styles.cameraButtonText}>LIVE CAMERA</Text>
+            </View>
+          ) : cameraOn && !previewVisible ? (
             <View style={styles.cameraControls}>
               <Pressable style={styles.cameraButton} onPress={() => setFacing((current) => current === 'back' ? 'front' : 'back')}>
                 <Text style={styles.cameraButtonText}>Flip</Text>
@@ -273,12 +417,17 @@ export function BroadcastControlScreen({
         </View>
 
         <View style={styles.actionRow}>
-          <Pressable style={[styles.outlineButton, cameraOn && styles.outlineButtonActive]} onPress={toggleCamera}>
-            <Text style={[styles.outlineButtonText, cameraOn && styles.outlineButtonTextActive]}>{cameraOn ? 'Turn Camera Off' : 'Turn Camera On'}</Text>
+          <Pressable
+            style={[styles.outlineButton, cameraOn && styles.outlineButtonActive]}
+            onPress={publisherMounted ? () => publisherRef.current?.switchCamera() : toggleCamera}
+          >
+            <Text style={[styles.outlineButtonText, cameraOn && styles.outlineButtonTextActive]}>
+              {publisherMounted ? 'Flip Camera' : cameraOn ? 'Turn Camera Off' : 'Turn Camera On'}
+            </Text>
           </Pressable>
-          <Pressable style={styles.goLiveButton} onPress={toggleLive}>
+          <Pressable style={styles.goLiveButton} onPress={() => void toggleLive()}>
             <Radio size={16} color="#FFFFFF" />
-            <Text style={styles.goLiveText}>Encoder Setup</Text>
+            <Text style={styles.goLiveText}>{publisherMounted ? 'Stop Live' : 'Go Live'}</Text>
           </Pressable>
         </View>
 
@@ -356,9 +505,9 @@ export function BroadcastControlScreen({
           </View>
         </View>
         <View style={styles.encoderNotice}>
-          <Text style={styles.encoderNoticeTitle}>An encoder is required for YouTube</Text>
+          <Text style={styles.encoderNoticeTitle}>Native RTMP publisher</Text>
           <Text style={styles.encoderNoticeCopy}>
-            Paste the Stream URL and Stream Key into OBS or vMix. This app preview is not an RTMP publisher yet.
+            Go Live publishes camera video from an Android or iOS development build. Output is currently 1080p camera-only; 4K device detection and burned-in score graphics are not enabled yet.
           </Text>
         </View>
 
@@ -484,6 +633,13 @@ export function BroadcastControlScreen({
         </View>
 
         <Text style={styles.sectionTitle}>Overlay elements</Text>
+        <View style={styles.settingRow}>
+          <View style={styles.settingCopy}>
+            <Text style={styles.settingLabel}>Automatic graphics</Text>
+            <Text style={styles.settingMeta}>Show result, wicket, four and six graphics automatically</Text>
+          </View>
+          <Switch value={settings.autoGraphics} onValueChange={(value) => update('autoGraphics', value)} trackColor={{ false: '#CDD6E5', true: '#86B1F6' }} thumbColor={settings.autoGraphics ? '#0867E8' : '#F7F9FC'} />
+        </View>
         {([
           ['showSponsor', 'Sponsor ticker'],
           ['showMatchTime', 'Match clock'],
@@ -514,7 +670,7 @@ export function BroadcastControlScreen({
           </View>
 
           <View style={styles.sceneChoiceRow}>
-            {(['Live score', 'Over summary', 'Result card'] as const).map((scene) => (
+            {(['Live score', 'Match preview', 'Over summary', 'Batting card', 'Scorecard', 'Result card'] as const).map((scene) => (
               <Pressable
                 key={scene}
                 onPress={() => setPreviewScene(scene)}
@@ -539,6 +695,76 @@ export function BroadcastControlScreen({
                 <Text style={styles.fallbackText}>MAIN CAMERA PREVIEW</Text>
               </View>
             )}
+
+            {previewScene === 'Match preview' ? (
+              <View style={styles.matchPreviewGraphic}>
+                <View style={styles.matchPreviewTop}>
+                  <Text style={styles.matchPreviewKicker}>{match?.tournament || 'TOURNAMENT'} · MATCH {match?.matchFormat || 'LIVE'}</Text>
+                  <View style={styles.matchPreviewTeams}>
+                    <View style={styles.matchPreviewTeam}>
+                      {settings.teamALogo ? <Image source={{ uri: settings.teamALogo }} style={styles.matchPreviewLogo} /> : <View style={styles.matchPreviewLogoFallback}><Text style={styles.matchPreviewInitial}>{teamAName.slice(0, 1)}</Text></View>}
+                      <Text numberOfLines={2} style={styles.matchPreviewTeamName}>{teamAName}</Text>
+                    </View>
+                    <View style={styles.matchPreviewVersus}><Text style={styles.matchPreviewVersusText}>V</Text></View>
+                    <View style={styles.matchPreviewTeam}>
+                      {settings.teamBLogo ? <Image source={{ uri: settings.teamBLogo }} style={styles.matchPreviewLogo} /> : <View style={[styles.matchPreviewLogoFallback, styles.matchPreviewLogoFallbackB]}><Text style={styles.matchPreviewInitial}>{teamBName.slice(0, 1)}</Text></View>}
+                      <Text numberOfLines={2} style={styles.matchPreviewTeamName}>{teamBName}</Text>
+                    </View>
+                  </View>
+                  <Text style={styles.matchPreviewVenue}>{match?.venue || 'VENUE'} · {match?.matchDate || 'MATCH DAY'}</Text>
+                </View>
+              </View>
+            ) : null}
+
+            {previewScene === 'Batting card' ? (
+              <View style={styles.battingGraphic}>
+                <View style={styles.battingGraphicHeader}>
+                  <Text style={styles.battingGraphicTitle}>{battingName.toUpperCase()}</Text>
+                  <Text style={styles.battingGraphicScore}>{battingScore}/{battingWickets} · {battingOvers} OV</Text>
+                </View>
+                <View style={styles.battingGraphicRow}>
+                  <Text style={styles.battingGraphicName}>{score?.striker || 'Striker'} *</Text>
+                  <Text style={styles.battingGraphicStat}>{striker?.runs ?? 0} <Text style={styles.battingGraphicMuted}>{striker?.balls ?? 0} balls</Text></Text>
+                </View>
+                <View style={styles.battingGraphicRow}>
+                  <Text style={styles.battingGraphicName}>{score?.nonStriker || 'Partner'}</Text>
+                  <Text style={styles.battingGraphicStat}>{nonStriker?.runs ?? 0} <Text style={styles.battingGraphicMuted}>{nonStriker?.balls ?? 0} balls</Text></Text>
+                </View>
+                <View style={styles.battingGraphicFooter}>
+                  <Text style={styles.battingGraphicMeta}>CRR {currentRunRate}</Text>
+                  {match?.target ? <Text style={styles.battingGraphicMeta}>NEED {requiredRuns} OFF {remainingBalls}</Text> : null}
+                </View>
+              </View>
+            ) : null}
+
+            {previewScene === 'Scorecard' ? (
+              <View style={styles.scorecardGraphic}>
+                <View style={styles.scorecardHeader}>
+                  <Text style={styles.scorecardTeam}>{battingName.toUpperCase()}</Text>
+                  <Text style={styles.scorecardMain}>{battingScore}-{battingWickets}</Text>
+                </View>
+                <View style={styles.scorecardSubHeader}>
+                  <Text style={[styles.scorecardSubText, { flex: 1, textAlign: 'left', width: 'auto' }]}>BATTER</Text>
+                  <Text style={styles.scorecardSubText}>R</Text>
+                  <Text style={styles.scorecardSubText}>B</Text>
+                </View>
+                {[score?.striker, score?.nonStriker].filter((name): name is string => Boolean(name)).map((name) => {
+                  const player = score?.batterStats[name];
+                  return (
+                    <View key={name} style={styles.scorecardRow}>
+                      <Text numberOfLines={1} style={styles.scorecardName}>{name}</Text>
+                      <Text style={styles.scorecardStat}>{player?.runs ?? 0}</Text>
+                      <Text style={styles.scorecardStat}>{player?.balls ?? 0}</Text>
+                    </View>
+                  );
+                })}
+                <View style={styles.scorecardFooter}>
+                  <Text style={styles.scorecardFooterText}>EXTRAS {score?.extras ?? 0}</Text>
+                  <Text style={styles.scorecardFooterText}>OVERS {battingOvers}</Text>
+                  <Text style={styles.scorecardTotal}>{battingScore}-{battingWickets}</Text>
+                </View>
+              </View>
+            ) : null}
 
             {previewScene === 'Result card' ? (
               <View style={styles.resultPreviewCard}>
@@ -585,7 +811,7 @@ export function BroadcastControlScreen({
               </View>
             ) : null}
 
-            {previewScene !== 'Result card' ? (
+            {(previewScene === 'Live score' || previewScene === 'Over summary') ? (
               <View
                 style={[
                   styles.liveScoreboard,
@@ -815,6 +1041,8 @@ const styles = StyleSheet.create({
   brandLabel: { color: '#66758D', fontSize: 8, fontWeight: '800', marginTop: 6, textAlign: 'center' },
   settingRow: { height: 48, paddingHorizontal: 12, borderRadius: 11, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E5EBF4', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 7 },
   settingLabel: { color: '#53627A', fontSize: 11, fontWeight: '700' },
+  settingCopy: { flex: 1, paddingRight: 10 },
+  settingMeta: { color: '#8794A7', fontSize: 8, marginTop: 2 },
   previewModalBackdrop: { flex: 1, backgroundColor: '#07111F', paddingTop: 18, paddingHorizontal: 12 },
   previewModalHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 8, paddingHorizontal: 4 },
   previewModalEyebrow: { color: '#78A9F5', fontSize: 8, fontWeight: '900', letterSpacing: 1.4 },
@@ -826,6 +1054,42 @@ const styles = StyleSheet.create({
   sceneChoiceText: { color: '#9FB0C7', fontSize: 8, fontWeight: '800' },
   sceneChoiceTextActive: { color: '#FFFFFF' },
   broadcastCanvas: { height: 220, borderRadius: 14, overflow: 'hidden', backgroundColor: '#1A2B38', alignSelf: 'stretch' },
+  matchPreviewGraphic: { position: 'absolute', left: 18, right: 18, top: 24, bottom: 24, borderRadius: 12, backgroundColor: 'rgba(7,28,58,0.96)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.22)', padding: 10, justifyContent: 'center' },
+  matchPreviewTop: { alignItems: 'center' },
+  matchPreviewKicker: { color: '#8FBCFF', fontSize: 8, fontWeight: '900', letterSpacing: 0.8, marginBottom: 8 },
+  matchPreviewTeams: { flexDirection: 'row', alignItems: 'center', width: '100%' },
+  matchPreviewTeam: { flex: 1, alignItems: 'center' },
+  matchPreviewLogo: { width: 34, height: 34, borderRadius: 17, resizeMode: 'contain', backgroundColor: '#FFFFFF', marginBottom: 5 },
+  matchPreviewLogoFallback: { width: 34, height: 34, borderRadius: 17, backgroundColor: '#0867E8', alignItems: 'center', justifyContent: 'center', marginBottom: 5 },
+  matchPreviewLogoFallbackB: { backgroundColor: '#D18B2C' },
+  matchPreviewInitial: { color: '#FFFFFF', fontSize: 13, fontWeight: '900' },
+  matchPreviewTeamName: { maxWidth: 110, color: '#FFFFFF', fontSize: 10, lineHeight: 13, fontWeight: '900', textAlign: 'center', textTransform: 'uppercase' },
+  matchPreviewVersus: { width: 28, height: 28, borderRadius: 14, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center', marginHorizontal: 5 },
+  matchPreviewVersusText: { color: '#102443', fontSize: 12, fontWeight: '900' },
+  matchPreviewVenue: { color: '#C6D5EC', fontSize: 8, fontWeight: '700', marginTop: 9, textAlign: 'center' },
+  battingGraphic: { position: 'absolute', left: 16, right: 16, bottom: 16, borderRadius: 10, backgroundColor: 'rgba(7,28,58,0.96)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.22)', overflow: 'hidden' },
+  battingGraphicHeader: { height: 38, backgroundColor: '#0B4F9C', paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  battingGraphicTitle: { color: '#FFFFFF', fontSize: 11, fontWeight: '900' },
+  battingGraphicScore: { color: '#FFFFFF', fontSize: 12, fontWeight: '900' },
+  battingGraphicRow: { height: 34, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.12)' },
+  battingGraphicName: { flex: 1, color: '#FFFFFF', fontSize: 9, fontWeight: '800' },
+  battingGraphicStat: { color: '#FFFFFF', fontSize: 11, fontWeight: '900', marginLeft: 8 },
+  battingGraphicMuted: { color: '#AFC1DB', fontSize: 8, fontWeight: '600' },
+  battingGraphicFooter: { height: 29, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  battingGraphicMeta: { color: '#FFC53D', fontSize: 8, fontWeight: '900' },
+  scorecardGraphic: { position: 'absolute', left: 12, right: 12, top: 14, bottom: 14, borderRadius: 9, backgroundColor: 'rgba(16,42,31,0.97)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.28)', overflow: 'hidden' },
+  scorecardHeader: { height: 44, backgroundColor: '#2E4F25', paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  scorecardTeam: { color: '#FFFFFF', fontSize: 12, fontWeight: '900' },
+  scorecardMain: { color: '#FFFFFF', fontSize: 17, fontWeight: '900' },
+  scorecardSubHeader: { height: 20, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.16)' },
+  scorecardSubText: { width: 28, color: '#C7D5C0', fontSize: 7, fontWeight: '900', textAlign: 'right' },
+  scorecardSubTextFirst: { flex: 1 },
+  scorecardRow: { height: 18, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.08)' },
+  scorecardName: { flex: 1, color: '#FFFFFF', fontSize: 8, fontWeight: '700' },
+  scorecardStat: { width: 28, color: '#FFFFFF', fontSize: 8, fontWeight: '800', textAlign: 'right' },
+  scorecardFooter: { height: 26, marginTop: 'auto', paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#FFFFFF' },
+  scorecardFooterText: { color: '#102443', fontSize: 8, fontWeight: '900' },
+  scorecardTotal: { color: '#102443', fontSize: 12, fontWeight: '900' },
   previewCamera: { flex: 1 },
   broadcastFallback: { flex: 1, backgroundColor: '#2C4738', alignItems: 'center', justifyContent: 'center' },
   fallbackPitch: { position: 'absolute', width: '58%', height: '65%', backgroundColor: '#4E7D4F', borderRadius: 140, alignItems: 'center', justifyContent: 'center', transform: [{ rotate: '-8deg' }] },
